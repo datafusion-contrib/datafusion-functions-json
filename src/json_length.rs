@@ -14,6 +14,7 @@ use crate::common_macros::make_udf_function;
 make_udf_function!(
     JsonLength,
     json_length,
+    json_length_udf,
     json_data path,
     r"Get the length of the array or object at the given path."
 );

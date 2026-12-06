@@ -19,6 +19,7 @@ use crate::common_union::{JsonUnion, JsonUnionField, JsonUnionValue};
 make_udf_function!(
     JsonGet,
     json_get,
+    json_get_udf,
     json_data path,
     r#"Get a value from a JSON string by its "path""#
 );

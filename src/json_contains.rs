@@ -12,6 +12,7 @@ use crate::common_macros::make_udf_function;
 make_udf_function!(
     JsonContains,
     json_contains,
+    json_contains_udf,
     json_data path,
     r#"Does the key/index exist within the JSON value as the specified "path"?"#
 );

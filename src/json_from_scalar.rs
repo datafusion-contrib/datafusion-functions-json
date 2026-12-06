@@ -14,6 +14,7 @@ use crate::common_union::{JsonUnion, JsonUnionField};
 make_udf_function!(
     JsonFromScalar,
     json_from_scalar,
+    json_from_scalar_udf,
     value,
     r"Convert a scalar value (null, bool, integer, float, or string) to a JSON union type"
 );
