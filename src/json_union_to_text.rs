@@ -11,6 +11,7 @@ use crate::common_union::{is_json_union, json_field_metadata, JsonUnionEncoder, 
 make_udf_function!(
     JsonUnionToText,
     json_union_to_text,
+    json_union_to_text_udf,
     json_union,
     "Flatten a JSON union value (produced by `json_get`) into its canonical JSON text"
 );

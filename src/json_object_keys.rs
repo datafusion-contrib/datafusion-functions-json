@@ -12,6 +12,7 @@ use crate::common_macros::make_udf_function;
 make_udf_function!(
     JsonObjectKeys,
     json_object_keys,
+    json_object_keys_udf,
     json_data path,
     r"Get the keys of a JSON object as an array."
 );

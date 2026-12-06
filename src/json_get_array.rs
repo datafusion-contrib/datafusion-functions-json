@@ -21,6 +21,7 @@ fn list_item_field() -> Field {
 make_udf_function!(
     JsonGetArray,
     json_get_array,
+    json_get_array_udf,
     json_data path,
     r#"Get an arrow array from a JSON string by its "path""#
 );

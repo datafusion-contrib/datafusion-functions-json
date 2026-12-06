@@ -12,6 +12,7 @@ use crate::common_macros::make_udf_function;
 make_udf_function!(
     JsonGetFloat,
     json_get_float,
+    json_get_float_udf,
     json_data path,
     r#"Get a float value from a JSON string by its "path""#
 );

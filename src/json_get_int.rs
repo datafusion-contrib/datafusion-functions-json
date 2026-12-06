@@ -12,6 +12,7 @@ use crate::common_macros::make_udf_function;
 make_udf_function!(
     JsonGetInt,
     json_get_int,
+    json_get_int_udf,
     json_data path,
     r#"Get an integer value from a JSON string by its "path""#
 );

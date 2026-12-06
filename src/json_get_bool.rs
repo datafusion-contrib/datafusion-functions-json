@@ -10,6 +10,7 @@ use crate::common_macros::make_udf_function;
 make_udf_function!(
     JsonGetBool,
     json_get_bool,
+    json_get_bool_udf,
     json_data path,
     r#"Get an boolean value from a JSON string by its "path""#
 );

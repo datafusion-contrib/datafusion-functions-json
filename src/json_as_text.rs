@@ -10,6 +10,7 @@ use crate::common_string::{invoke_string, string_return_type, StringGetter, Stri
 make_udf_function!(
     JsonAsText,
     json_as_text,
+    json_as_text_udf,
     json_data path,
     r#"Get any value from a JSON string by its "path", represented as a string"#
 );

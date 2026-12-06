@@ -12,6 +12,7 @@ use crate::common_union::json_field_metadata;
 make_udf_function!(
     JsonGetJson,
     json_get_json,
+    json_get_json_udf,
     json_data path,
     r#"Get a nested raw JSON string from a JSON string by its "path""#
 );
