@@ -2663,6 +2663,50 @@ async fn test_dict_scalar_path() {
     }
 }
 
+/// An index of any integer type works as a path, whether a literal, a column, a dictionary or the
+/// elements of a list path.
+#[tokio::test]
+async fn test_narrow_int_path() {
+    for int_type in ["Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32"] {
+        let index = format!("arrow_cast(1, '{int_type}')");
+        let dict_index = format!("arrow_cast(1, 'Dictionary(Int32, {int_type})')");
+        let mut queries = vec![
+            format!("select json_get_int('[10, 20]', [{index}])"),
+            format!("select json_get_int(j, [{index}]) from (select unnest(['[10, 20]']) as j)"),
+        ];
+        for path in [&index, &dict_index] {
+            queries.extend([
+                format!("select json_get_int('[10, 20]', {path})"),
+                format!("select json_get_int(j, {path}) from (select unnest(['[10, 20]']) as j)"),
+                format!("select json_get_int('[10, 20]', p) from (select {path} as p)"),
+                format!("select json_get_int(j, p) from (select unnest(['[10, 20]']) as j, {path} as p)"),
+            ]);
+        }
+        for sql in queries {
+            let batches = run_query(&sql).await.unwrap();
+            assert_eq!(display_val(batches).await, (DataType::Int64, "20".to_string()), "{sql}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_narrow_int_path_column() {
+    let sql = "select json_get_int(j, p) as v from (select unnest(['[10, 20]', '[30, 40]', '[50]']) as j, \
+               arrow_cast(unnest([1, 0, -1]), 'Int8') as p)";
+    let batches = run_query(sql).await.unwrap();
+    let expected = ["+----+", "| v  |", "+----+", "| 20 |", "| 30 |", "| 50 |", "+----+"];
+    assert_batches_eq!(expected, &batches);
+}
+
+#[tokio::test]
+async fn test_narrow_int_path_operator() {
+    let sql = "select ('[5, 2]'->(arrow_cast(1, 'UInt32')))";
+    let batches = run_query(sql).await.unwrap();
+    let (value_type, value_repr) = display_val(batches).await;
+    assert!(matches!(value_type, DataType::Union(_, _)));
+    assert_eq!(value_repr, "{int=2}");
+}
+
 async fn build_dict_schema() -> SessionContext {
     let mut builder = StringDictionaryBuilder::<Int8Type>::new();
     builder.append(r#"{"foo": "bar"}"#).unwrap();

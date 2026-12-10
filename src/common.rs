@@ -39,13 +39,11 @@ pub fn return_type_check<R: InvokeResult>(
     let Some(first) = args.first() else {
         return plan_err!("The '{fn_name}' function requires one or more arguments.");
     };
-    if !(is_str(first) || is_json_union(first) || dict_key_type(first).is_some()) {
-        // if !matches!(first, DataType::Utf8 | DataType::LargeUtf8) {
+    if !(first.is_string() || is_json_union(first) || dict_key_type(first).is_some()) {
         return plan_err!("Unexpected argument type to '{fn_name}' at position 1, expected a string, got {first:?}.");
     }
     args.iter().skip(1).enumerate().try_for_each(|(index, arg)| {
-        let is_int_dict = matches!(arg, DataType::Dictionary(_, value) if is_int(value));
-        if is_str(arg) || is_int(arg) || is_path_list(arg) || dict_key_type(arg).is_some() || is_int_dict {
+        if arg.is_string() || dict_value_type(arg).is_integer() || is_path_list(arg) || dict_key_type(arg).is_some() {
             Ok(())
         } else {
             plan_err!(
@@ -70,25 +68,29 @@ fn returns_dictionary<R: InvokeResult>(json_type: &DataType) -> bool {
     R::ACCEPT_DICT_RETURN && dict_key_type(json_type).is_some()
 }
 
-fn is_str(d: &DataType) -> bool {
-    matches!(d, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View)
-}
-
-fn is_int(d: &DataType) -> bool {
-    // TODO we should support more types of int, but that's a longer task
-    matches!(d, DataType::UInt64 | DataType::Int64)
-}
-
 /// A list usable as a whole path, e.g. `array['a', 'b']` or `array[0, 1]`, with one step per
 /// element. `Null` elements are what an unbound placeholder such as `array[$1]` has at
 /// planning time.
 fn is_path_list(d: &DataType) -> bool {
-    matches!(d, DataType::List(field) if is_str(field.data_type()) || is_int(field.data_type()) || field.data_type() == &DataType::Null)
+    let DataType::List(field) = d else {
+        return false;
+    };
+    let element = field.data_type();
+    element.is_string() || element.is_integer() || element == &DataType::Null
+}
+
+/// The type of the values of a dictionary, or `d` itself if it is not one.
+fn dict_value_type(d: &DataType) -> &DataType {
+    if let DataType::Dictionary(_, value) = d {
+        value
+    } else {
+        d
+    }
 }
 
 fn dict_key_type(d: &DataType) -> Option<DataType> {
     if let DataType::Dictionary(key, value) = d {
-        if is_str(value) || is_json_union(value) {
+        if value.is_string() || is_json_union(value) {
             return Some(*key.clone());
         }
     }
@@ -185,6 +187,13 @@ fn scalar_path(scalar: &ScalarValue, pos: usize) -> DataFusionResult<JsonPath<'_
         ScalarValue::Int64(Some(i)) => Ok((*i).into()),
         // `try_as_str` already sees through a dictionary of strings, not one of integers
         ScalarValue::Dictionary(_, value) => scalar_path(value, pos),
+        // narrower integers are widened as in `zip_apply`, so they reach one of the arms above
+        other if other.data_type().is_signed_integer() => {
+            scalar_path(&other.cast_to(&DataType::Int64)?, pos).map(JsonPath::into_owned)
+        }
+        other if other.data_type().is_unsigned_integer() => {
+            scalar_path(&other.cast_to(&DataType::UInt64)?, pos).map(JsonPath::into_owned)
+        }
         other => exec_err!(
             "Unexpected argument type at position {}, expected string or int, got {other:?}.",
             pos + 1
@@ -537,14 +546,15 @@ fn zip_apply<'a, R: InvokeResult>(
                 jiter_find,
             )
         }
-        // for integer dictionaries, cast them directly to the inner type because it basically costs
-        // the same as building a new key array anyway
-        DataType::Dictionary(_, value_type) if value_type.as_ref() == &DataType::Int64 => inner::<_, R>(
+        // integers, plain or dictionary encoded, are widened to `Int64` or `UInt64` to avoid generic
+        // explosion: unpacking a dictionary costs about the same as building a new key array, and
+        // casting an array to its own type is a cheap clone
+        dt if dict_value_type(dt).is_signed_integer() => inner::<_, R>(
             json_array,
             cast(path_array, &DataType::Int64)?.as_primitive::<Int64Type>(),
             jiter_find,
         ),
-        DataType::Dictionary(_, value_type) if value_type.as_ref() == &DataType::UInt64 => inner::<_, R>(
+        dt if dict_value_type(dt).is_unsigned_integer() => inner::<_, R>(
             json_array,
             cast(path_array, &DataType::UInt64)?.as_primitive::<UInt64Type>(),
             jiter_find,
@@ -553,8 +563,6 @@ fn zip_apply<'a, R: InvokeResult>(
         DataType::Utf8 => inner::<_, R>(json_array, path_array.as_string::<i32>(), jiter_find),
         DataType::LargeUtf8 => inner::<_, R>(json_array, path_array.as_string::<i64>(), jiter_find),
         DataType::Utf8View => inner::<_, R>(json_array, path_array.as_string_view(), jiter_find),
-        DataType::Int64 => inner::<_, R>(json_array, path_array.as_primitive::<Int64Type>(), jiter_find),
-        DataType::UInt64 => inner::<_, R>(json_array, path_array.as_primitive::<UInt64Type>(), jiter_find),
         other => {
             exec_err!(
                 "unexpected second argument type, expected string or int array, got {:?}",
