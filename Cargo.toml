@@ -15,7 +15,7 @@ datafusion-common = { version = "56", default-features = false }
 datafusion-expr = { version = "56", default-features = false, features = [
     "sql",
 ] }
-jiter = { git = "https://github.com/pydantic/jiter", rev = "9a316f3a8e6708304848d65160f2bf6d52791b6a" }
+jiter = "0.20.1"
 log = "0.4"
 
 [dev-dependencies]
