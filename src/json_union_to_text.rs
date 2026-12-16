@@ -93,8 +93,6 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
     // through verbatim.
     let mut scratch: Vec<u8> = Vec::new();
     for idx in 0..encoder.len() {
-        scratch.clear();
-        let mut writer = JsonWriter::new(&mut scratch);
         match encoder.get_value(idx) {
             JsonUnionValue::JsonNull => {
                 builder.append_null();
@@ -104,21 +102,36 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
                 builder.append_value(if b { "true" } else { "false" });
                 continue;
             }
-            JsonUnionValue::Int(i) => writer.write_i64(i),
-            JsonUnionValue::Float(f) => writer.write_f64(f),
-            JsonUnionValue::Str(s) => writer.write_str(s),
+            JsonUnionValue::Int(i) => write_scalar(&mut scratch, |w| w.write_i64(i)),
+            JsonUnionValue::Float(f) => write_scalar(&mut scratch, |w| w.write_f64(f)),
+            JsonUnionValue::Str(s) => write_scalar(&mut scratch, |w| w.write_str(s)),
             JsonUnionValue::Array(s) | JsonUnionValue::Object(s) => {
                 builder.append_value(s);
                 continue;
             }
         }
-        writer.finish();
         // The writer always emits valid UTF-8.
         let text = std::str::from_utf8(&scratch)
             .map_err(|e| exec_datafusion_err!("json_union_to_text: encoded value was not UTF-8: {e}"))?;
         builder.append_value(text);
     }
     Ok(Arc::new(builder.finish()))
+}
+
+/// Replace the contents of `scratch` with one JSON value.
+///
+/// A writer is only made for the values that need one, since making it has a cost.
+///
+/// # Arguments
+///
+/// - `scratch`: the buffer the value is written to, whose capacity is reused
+/// - `write`: writes the value
+#[inline]
+fn write_scalar(scratch: &mut Vec<u8>, write: impl FnOnce(&mut JsonWriter)) {
+    scratch.clear();
+    let mut writer = JsonWriter::new(scratch);
+    write(&mut writer);
+    writer.finish();
 }
 
 #[cfg(test)]
