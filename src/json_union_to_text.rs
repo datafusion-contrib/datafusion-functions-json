@@ -88,8 +88,8 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
     };
 
     let mut builder = StringViewBuilder::with_capacity(encoder.len());
-    // Scalar arms are JSON-encoded with jiter's writer (string escaping, float
-    // formatting, …); the array/object arms already hold raw JSON text and pass
+    // Number and string arms are JSON-encoded with jiter's writer (string escaping,
+    // float formatting, …); the array/object arms already hold raw JSON text and pass
     // through verbatim.
     let mut scratch: Vec<u8> = Vec::new();
     for idx in 0..encoder.len() {
@@ -100,7 +100,10 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
                 builder.append_null();
                 continue;
             }
-            JsonUnionValue::Bool(b) => writer.write_bool(b),
+            JsonUnionValue::Bool(b) => {
+                builder.append_value(if b { "true" } else { "false" });
+                continue;
+            }
             JsonUnionValue::Int(i) => writer.write_i64(i),
             JsonUnionValue::Float(f) => writer.write_f64(f),
             JsonUnionValue::Str(s) => writer.write_str(s),
