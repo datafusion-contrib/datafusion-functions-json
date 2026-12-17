@@ -1,8 +1,11 @@
+use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use datafusion_common::arrow::array::{Array, ArrayRef, StringViewBuilder, UnionArray};
 use datafusion_common::arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion_common::{exec_datafusion_err, exec_err, plan_err, Result as DataFusionResult};
+use datafusion_common::{
+    exec_datafusion_err, exec_err, plan_err, resources_datafusion_err, Result as DataFusionResult,
+};
 use datafusion_expr::{ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl, Signature, Volatility};
 use jiter::JsonWriter;
 
@@ -93,7 +96,7 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
     // through verbatim.
     let mut scratch: Vec<u8> = Vec::new();
     for idx in 0..encoder.len() {
-        match encoder.get_value(idx) {
+        let written = match encoder.get_value(idx) {
             JsonUnionValue::JsonNull => {
                 builder.append_null();
                 continue;
@@ -109,7 +112,9 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
                 builder.append_value(s);
                 continue;
             }
-        }
+        };
+        written
+            .map_err(|e| resources_datafusion_err!("json_union_to_text: failed to allocate for a JSON value: {e}"))?;
         // The writer always emits valid UTF-8.
         let text = std::str::from_utf8(&scratch)
             .map_err(|e| exec_datafusion_err!("json_union_to_text: encoded value was not UTF-8: {e}"))?;
@@ -122,16 +127,22 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
 ///
 /// A writer is only made for the values that need one, since making it has a cost.
 ///
+/// Fails if the memory for the value cannot be allocated.
+///
 /// # Arguments
 ///
 /// - `scratch`: the buffer the value is written to, whose capacity is reused
 /// - `write`: writes the value
 #[inline]
-fn write_scalar(scratch: &mut Vec<u8>, write: impl FnOnce(&mut JsonWriter)) {
+fn write_scalar(
+    scratch: &mut Vec<u8>,
+    write: impl FnOnce(&mut JsonWriter) -> Result<(), TryReserveError>,
+) -> Result<(), TryReserveError> {
     scratch.clear();
     let mut writer = JsonWriter::new(scratch);
-    write(&mut writer);
+    write(&mut writer)?;
     writer.finish();
+    Ok(())
 }
 
 #[cfg(test)]
