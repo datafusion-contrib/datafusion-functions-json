@@ -1,9 +1,13 @@
+use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use datafusion_common::arrow::array::{Array, ArrayRef, StringViewBuilder, UnionArray};
 use datafusion_common::arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion_common::{exec_datafusion_err, exec_err, plan_err, Result as DataFusionResult};
+use datafusion_common::{
+    exec_datafusion_err, exec_err, plan_err, resources_datafusion_err, Result as DataFusionResult,
+};
 use datafusion_expr::{ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl, Signature, Volatility};
+use jiter::JsonWriter;
 
 use crate::common_macros::make_udf_function;
 use crate::common_union::{is_json_union, json_field_metadata, JsonUnionEncoder, JsonUnionValue, JSON_UNION_DATA_TYPE};
@@ -87,33 +91,58 @@ fn json_union_to_text_array(array: &ArrayRef) -> DataFusionResult<ArrayRef> {
     };
 
     let mut builder = StringViewBuilder::with_capacity(encoder.len());
-    // Scalar arms are JSON-encoded with serde_json (string escaping, float
-    // formatting, …); the array/object arms already hold raw JSON text and pass
+    // Number and string arms are JSON-encoded with jiter's writer (string escaping,
+    // float formatting, …); the array/object arms already hold raw JSON text and pass
     // through verbatim.
     let mut scratch: Vec<u8> = Vec::new();
     for idx in 0..encoder.len() {
-        scratch.clear();
-        let write_result = match encoder.get_value(idx) {
+        let written = match encoder.get_value(idx) {
             JsonUnionValue::JsonNull => {
                 builder.append_null();
                 continue;
             }
-            JsonUnionValue::Bool(b) => serde_json::to_writer(&mut scratch, &b),
-            JsonUnionValue::Int(i) => serde_json::to_writer(&mut scratch, &i),
-            JsonUnionValue::Float(f) => serde_json::to_writer(&mut scratch, &f),
-            JsonUnionValue::Str(s) => serde_json::to_writer(&mut scratch, s),
+            JsonUnionValue::Bool(b) => {
+                builder.append_value(if b { "true" } else { "false" });
+                continue;
+            }
+            JsonUnionValue::Int(i) => write_scalar(&mut scratch, |w| w.write_i64(i)),
+            JsonUnionValue::Float(f) => write_scalar(&mut scratch, |w| w.write_f64(f)),
+            JsonUnionValue::Str(s) => write_scalar(&mut scratch, |w| w.write_str(s)),
             JsonUnionValue::Array(s) | JsonUnionValue::Object(s) => {
                 builder.append_value(s);
                 continue;
             }
         };
-        write_result.map_err(|e| exec_datafusion_err!("json_union_to_text: failed to encode JSON value: {e}"))?;
-        // `serde_json` always emits valid UTF-8.
+        written
+            .map_err(|e| resources_datafusion_err!("json_union_to_text: failed to allocate for a JSON value: {e}"))?;
+        // The writer always emits valid UTF-8.
         let text = std::str::from_utf8(&scratch)
             .map_err(|e| exec_datafusion_err!("json_union_to_text: encoded value was not UTF-8: {e}"))?;
         builder.append_value(text);
     }
     Ok(Arc::new(builder.finish()))
+}
+
+/// Replace the contents of `scratch` with one JSON value.
+///
+/// A writer is only made for the values that need one, since making it has a cost.
+///
+/// Fails if the memory for the value cannot be allocated.
+///
+/// # Arguments
+///
+/// - `scratch`: the buffer the value is written to, whose capacity is reused
+/// - `write`: writes the value
+#[inline]
+fn write_scalar(
+    scratch: &mut Vec<u8>,
+    write: impl FnOnce(&mut JsonWriter) -> Result<(), TryReserveError>,
+) -> Result<(), TryReserveError> {
+    scratch.clear();
+    let mut writer = JsonWriter::new(scratch);
+    write(&mut writer)?;
+    writer.finish();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -154,6 +183,65 @@ mod tests {
                 None,                             // None
             ]
         );
+    }
+
+    /// Scalars are written as `serde_json` writes them, including the cases the writer
+    /// special-cases: non-finite floats, exponents, integer extremes and string escapes.
+    #[test]
+    fn scalars_match_serde_json() {
+        let floats = [
+            0.0,
+            -0.0,
+            1.0,
+            0.1,
+            -2.5e-7,
+            1e16,
+            1e300,
+            5e-324,
+            f64::MAX,
+            f64::MIN,
+            f64::EPSILON,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let ints = [0, 1, -1, 9, 10, 99_999, 1 << 53, i64::MAX, i64::MIN];
+        let strs = [
+            "",
+            "plain",
+            "quote\" backslash\\ slash/",
+            "\u{0}\u{8}\t\n\u{b}\u{c}\r\u{1f}\u{7f}",
+            "é ü 中文 \u{1f600} \u{2028}\u{2029}",
+            "a string long enough to go through the vector code \" with an escape in it",
+        ];
+
+        let mut fields = vec![JsonUnionField::Bool(true), JsonUnionField::Bool(false)];
+        let mut expected = vec!["true".to_string(), "false".to_string()];
+        for f in floats {
+            fields.push(JsonUnionField::Float(f));
+            expected.push(serde_json::to_string(&f).unwrap());
+        }
+        for i in ints {
+            fields.push(JsonUnionField::Int(i));
+            expected.push(serde_json::to_string(&i).unwrap());
+        }
+        for s in strs {
+            fields.push(JsonUnionField::Str(s.to_string()));
+            expected.push(serde_json::to_string(s).unwrap());
+        }
+        assert_eq!(serde_json::to_string(&f64::NAN).unwrap(), "null");
+
+        let union = JsonUnion::from_iter(fields.into_iter().map(Some));
+        let array: ArrayRef = Arc::new(UnionArray::try_from(union).unwrap());
+        let out = json_union_to_text_array(&array).unwrap();
+        let strings = out.as_any().downcast_ref::<StringViewArray>().unwrap();
+        let got: Vec<String> = (0..strings.len())
+            .map(|i| {
+                assert!(!strings.is_null(i));
+                strings.value(i).to_string()
+            })
+            .collect();
+        assert_eq!(got, expected);
     }
 
     #[test]
